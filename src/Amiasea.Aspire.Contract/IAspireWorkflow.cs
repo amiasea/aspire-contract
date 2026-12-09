@@ -7,7 +7,5 @@ public interface IAspireWorkflow
 {
     string Name { get; }
 
-    IReadOnlyDictionary<string, IResourceBuilder<IResource>> Resources { get; }
-
-    void Configure(IDistributedApplicationBuilder builder);
+    void Configure();
 }
