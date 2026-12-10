@@ -5,43 +5,83 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Amiasea.Aspire.Contract;
 
-public abstract class AspireBaseWorkflow
+public abstract class WorkflowResource : Resource, IResourceWithWaitSupport
 {
+    private static readonly AsyncLocal<WorkflowInitializationScope?> CurrentScope = new();
+
     private readonly SemaphoreSlim _stateLock = new(1, 1);
-    private IDistributedApplicationBuilder? _builder;
-    private IReadOnlyDictionary<Type, object>? _contexts;
-    private IResourceBuilder<AspireWorkflowResource>? _resource;
+
+    private readonly List<WorkflowResource> _dependencies = [];
+    private readonly IDistributedApplicationBuilder _builder;
+    private readonly IReadOnlyDictionary<Type, object> _contexts;
+    private IResourceBuilder<WorkflowResource>? _resourceBuilder;
     private IServiceProvider? _services;
     private CancellationTokenSource? _startupCts;
     private Task? _inFlightStartTask;
     private string _currentState = KnownResourceStates.NotStarted;
 
-    protected AspireBaseWorkflow()
+    internal sealed record WorkflowInitializationScope(
+        string Name,
+        string DisplayName,
+        IDistributedApplicationBuilder Builder,
+        IReadOnlyDictionary<Type, object> Contexts,
+        object? ServiceKey,
+        WorkflowOptions Options);
+
+    internal static IDisposable BeginInitializationScope(WorkflowInitializationScope scope)
+    {
+        var previous = CurrentScope.Value;
+        CurrentScope.Value = scope;
+        return new ScopeRestorer(previous);
+    }
+
+    private sealed class ScopeRestorer(WorkflowInitializationScope? previous) : IDisposable
+    {
+        public void Dispose() => CurrentScope.Value = previous;
+    }
+
+    private static WorkflowInitializationScope GetRequiredScope() =>
+        CurrentScope.Value ?? throw new InvalidOperationException(
+            $"{nameof(WorkflowResource)} instances must be created by {nameof(WorkflowEngine)}.");
+
+    protected WorkflowResource()
+        : this(GetRequiredScope())
     {
     }
 
-    protected IDistributedApplicationBuilder Builder => _builder ?? throw new InvalidOperationException(
-        $"Workflow '{GetType().Name}' has not been initialized by {nameof(AspireWorkflowEngine)}.");
+    private WorkflowResource(WorkflowInitializationScope scope)
+        : base(scope.Name)
+    {
+        _builder = scope.Builder;
+        _contexts = scope.Contexts;
+        ServiceKey = scope.ServiceKey;
+        Options = scope.Options;
+        DisplayName = scope.DisplayName;
+        IsHidden = scope.Options.IsHidden;
+        IsInteractive = scope.Options.IsInteractive;
+    }
+
+    public override string ResourceTypeDisplayName => DisplayName;
+
+    protected IDistributedApplicationBuilder Builder => _builder;
 
     protected CapabilityCatalog Catalog => GetContext<CapabilityCatalog>();
 
     protected IServiceProvider Services => _services ?? throw new InvalidOperationException(
         "Services are not available until the DistributedApplication has been built.");
 
-    public object? ServiceKey { get; private set; }
+    internal IResourceBuilder<WorkflowResource> ResourceBuilder => _resourceBuilder ?? throw new InvalidOperationException(
+        $"Workflow '{GetType().Name}' has not been registered with the application builder.");
 
-    public string Name { get; private set; } = string.Empty;
+    public object? ServiceKey { get; }
 
-    public string DisplayName { get; private set; } = string.Empty;
+    public string DisplayName { get; }
 
-    public bool IsHidden { get; private set; }
+    public bool IsHidden { get; }
 
-    public bool IsInteractive { get; private set; } = true;
+    public bool IsInteractive { get; }
 
-    public WorkflowOptions Options { get; private set; } = new();
-
-    public IResourceBuilder<AspireWorkflowResource> Resource => _resource ?? throw new InvalidOperationException(
-        $"Workflow '{GetType().Name}' has not been initialized by {nameof(AspireWorkflowEngine)}.");
+    public WorkflowOptions Options { get; }
 
     public event Func<CancellationToken, Task>? Starting;
     public event Func<CancellationToken, Task>? Started;
@@ -50,53 +90,26 @@ public abstract class AspireBaseWorkflow
 
     protected TContext GetContext<TContext>() where TContext : notnull
     {
-        if (_contexts is null)
-        {
-            throw new InvalidOperationException(
-                $"Workflow '{GetType().Name}' has not been initialized by {nameof(AspireWorkflowEngine)}.");
-        }
-
         if (_contexts.TryGetValue(typeof(TContext), out var context))
         {
             return (TContext)context;
         }
 
         throw new InvalidOperationException(
-            $"Context '{typeof(TContext).Name}' was not registered on {nameof(AspireWorkflowEngine)}.");
+            $"Context '{typeof(TContext).Name}' was not registered on {nameof(WorkflowEngine)}.");
     }
 
-    internal void Initialize(
-        IDistributedApplicationBuilder builder,
-        IReadOnlyDictionary<Type, object> contexts,
-        object? serviceKey,
-        WorkflowOptions options)
+    internal void AddDependency(WorkflowResource dependency) => _dependencies.Add(dependency);
+
+    internal IResourceBuilder<WorkflowResource> RegisterWithBuilder()
     {
-        if (_builder is not null)
+        if (_resourceBuilder is not null)
         {
-            return;
+            return _resourceBuilder;
         }
 
-        _builder = builder ?? throw new ArgumentNullException(nameof(builder));
-        _contexts = contexts ?? throw new ArgumentNullException(nameof(contexts));
-        Options = options ?? throw new ArgumentNullException(nameof(options));
-        ServiceKey = serviceKey;
-
-        var defaultName = ToKebabCase(GetType().Name);
-        if (serviceKey is not null)
-        {
-            defaultName = $"{defaultName}-{ToKebabCase(serviceKey.ToString() ?? "keyed")}";
-        }
-
-        Name = string.IsNullOrWhiteSpace(options.Name) ? defaultName : options.Name;
-        DisplayName = string.IsNullOrWhiteSpace(options.DisplayName)
-            ? (serviceKey is null ? GetType().Name : $"{GetType().Name} ({serviceKey})")
-            : options.DisplayName;
-
-        IsHidden = options.IsHidden;
-        IsInteractive = options.IsInteractive;
-
-        _resource = builder
-            .AddResource(new AspireWorkflowResource(Name, DisplayName))
+        _resourceBuilder = _builder
+            .AddResource(this)
             .WithResourceTypeDisplayName(DisplayName)
             .WithInitialState(new CustomResourceSnapshot
             {
@@ -106,15 +119,12 @@ public abstract class AspireBaseWorkflow
                 Properties = []
             });
 
-        builder.Eventing.Subscribe<AfterResourcesCreatedEvent>((@event, cancellationToken) =>
+        _builder.Eventing.Subscribe<AfterResourcesCreatedEvent>((@event, cancellationToken) =>
         {
             _services = @event.Services;
 
             if (Options.AutoStart)
             {
-                // Fire-and-forget onto background so AppHost boot isn't blocked,
-                // while StartAsync()'s _stateLock + _inFlightStartTask safely coalesce
-                // any concurrent CLI or downstream workflow callers.
                 _ = Task.Run(async () =>
                 {
                     try
@@ -135,29 +145,13 @@ public abstract class AspireBaseWorkflow
             return Task.CompletedTask;
         });
 
-        // Only expose commands to Aspire CLI / Dashboard when IsInteractive is true.
-        // Non-interactive workflows remain callable programmatically via StartAsync/StopAsync.
         if (IsInteractive)
         {
             RegisterCommands();
         }
-    }
 
-    public IResourceBuilder<TResource> WithParent<TResource>(
-        IResourceBuilder<TResource> resource)
-        where TResource : IResource
-    {
-        return resource.WithParentRelationship(Resource);
+        return _resourceBuilder;
     }
-
-    public IResourceBuilder<TResource> WaitForWorkflow<TResource>(
-        IResourceBuilder<TResource> resource,
-        AspireBaseWorkflow dependency)
-        where TResource : IResourceWithWaitSupport
-    {
-        return resource.WaitFor(dependency.Resource);
-    }
-
 
     public abstract void Configure();
 
@@ -172,7 +166,7 @@ public abstract class AspireBaseWorkflow
         Func<ExecuteCommandContext, Task<ExecuteCommandResult>>? customHandler = null,
         CommandOptions? commandOptions = null)
     {
-        Resource.WithCommand(
+        ResourceBuilder.WithCommand(
             name: KnownResourceCommands.StartCommand,
             displayName: displayName,
             executeCommand: customHandler ?? (async context =>
@@ -193,7 +187,7 @@ public abstract class AspireBaseWorkflow
         Func<ExecuteCommandContext, Task<ExecuteCommandResult>>? customHandler = null,
         CommandOptions? commandOptions = null)
     {
-        Resource.WithCommand(
+        ResourceBuilder.WithCommand(
             name: KnownResourceCommands.StopCommand,
             displayName: displayName,
             executeCommand: customHandler ?? (async context =>
@@ -229,13 +223,11 @@ public abstract class AspireBaseWorkflow
         {
             if (_currentState == KnownResourceStates.Running)
             {
-                // Idempotent: already running, safe for multiple callers
                 return;
             }
 
             if (_currentState == KnownResourceStates.Starting && _inFlightStartTask is not null)
             {
-                // Coalesce concurrent callers onto the active startup task
                 startTask = _inFlightStartTask;
             }
             else if (_currentState == KnownResourceStates.Stopping)
@@ -246,7 +238,7 @@ public abstract class AspireBaseWorkflow
             else
             {
                 _startupCts?.Dispose();
-                _startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                _startupCts = new CancellationTokenSource();
                 _currentState = KnownResourceStates.Starting;
                 _inFlightStartTask = RunStartPipelineAsync(_startupCts.Token);
                 startTask = _inFlightStartTask;
@@ -265,12 +257,23 @@ public abstract class AspireBaseWorkflow
         try
         {
             await OnStartingAsync(startupToken);
+
+            if (_dependencies.Count > 0)
+            {
+                await Task.WhenAll(_dependencies.Select(d => d.StartAsync(startupToken)));
+            }
+
             await StartCoreAsync(startupToken);
 
+            var shouldNotifyStarted = false;
             await _stateLock.WaitAsync(CancellationToken.None);
             try
             {
-                _currentState = KnownResourceStates.Running;
+                if (_currentState == KnownResourceStates.Starting)
+                {
+                    _currentState = KnownResourceStates.Running;
+                    shouldNotifyStarted = true;
+                }
                 _inFlightStartTask = null;
             }
             finally
@@ -278,7 +281,10 @@ public abstract class AspireBaseWorkflow
                 _stateLock.Release();
             }
 
-            await OnStartedAsync(startupToken);
+            if (shouldNotifyStarted)
+            {
+                await OnStartedAsync(CancellationToken.None);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -287,7 +293,6 @@ public abstract class AspireBaseWorkflow
             try
             {
                 _inFlightStartTask = null;
-                // Only reset if StopAsync didn't already transition us to Stopping
                 if (_currentState == KnownResourceStates.Starting)
                 {
                     _currentState = KnownResourceStates.Exited;
@@ -303,7 +308,6 @@ public abstract class AspireBaseWorkflow
             {
                 await PublishStateAsync(KnownResourceStates.Exited);
             }
-
             throw;
         }
         catch
@@ -318,45 +322,36 @@ public abstract class AspireBaseWorkflow
             {
                 _stateLock.Release();
             }
-
             await PublishStateAsync(KnownResourceStates.FailedToStart);
             throw;
         }
     }
-
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         Task? pendingStart = null;
-
         await _stateLock.WaitAsync(cancellationToken);
         try
         {
             if (CanStart(_currentState))
             {
-                // Already stopped or never started
                 return;
             }
-
             if (_currentState == KnownResourceStates.Stopping)
             {
                 throw new InvalidOperationException(
-                    $"Workflow '{Name}' is already stopping.");
+                $"Workflow '{Name}' is already stopping.");
             }
-
-            // If mid-startup, cancel the active startup pipeline first
             if (_currentState == KnownResourceStates.Starting)
             {
                 _startupCts?.Cancel();
                 pendingStart = _inFlightStartTask;
             }
-
             _currentState = KnownResourceStates.Stopping;
         }
         finally
         {
             _stateLock.Release();
         }
-
         if (pendingStart is not null)
         {
             try
@@ -368,10 +363,8 @@ public abstract class AspireBaseWorkflow
                 // Expected when aborting mid-startup
             }
         }
-
         await OnStoppingAsync(cancellationToken);
         await StopCoreAsync(cancellationToken);
-
         await _stateLock.WaitAsync(CancellationToken.None);
         try
         {
@@ -383,32 +376,26 @@ public abstract class AspireBaseWorkflow
         {
             _stateLock.Release();
         }
-
         await OnStoppedAsync(cancellationToken);
     }
-
-    /// <summary>
+    /// 
     /// Subclasses implement their actual startup steps here, honoring the cancellationToken.
-    /// </summary>
+    /// 
     protected abstract Task StartCoreAsync(CancellationToken cancellationToken);
-
-    /// <summary>
+    /// 
     /// Subclasses implement their actual shutdown steps here (must safely handle partial startups).
-    /// </summary>
+    /// 
     protected abstract Task StopCoreAsync(CancellationToken cancellationToken);
-
     protected virtual async Task OnStartingAsync(CancellationToken cancellationToken = default)
     {
         await PublishStateAsync(KnownResourceStates.Starting);
         if (Starting is not null) await Starting.Invoke(cancellationToken);
     }
-
     protected virtual async Task OnStartedAsync(CancellationToken cancellationToken = default)
     {
         await PublishStateAsync(KnownResourceStates.Running);
         if (Started is not null) await Started.Invoke(cancellationToken);
     }
-
     protected virtual async Task OnStoppingAsync(CancellationToken cancellationToken = default)
     {
         await PublishStateAsync(KnownResourceStates.Stopping);
@@ -419,11 +406,9 @@ public abstract class AspireBaseWorkflow
         await PublishStateAsync(KnownResourceStates.Exited);
         if (Stopped is not null) await Stopped.Invoke(cancellationToken);
     }
-
     protected async Task PublishStateAsync(string state)
     {
         if (_services is null) return;
-
         var style = state switch
         {
             var s when s == KnownResourceStates.Running => KnownResourceStateStyles.Success,
@@ -431,11 +416,10 @@ public abstract class AspireBaseWorkflow
             var s when s == KnownResourceStates.Starting || s == KnownResourceStates.Stopping => KnownResourceStateStyles.Info,
             _ => null
         };
-
         try
         {
             var notifications = Services.GetRequiredService<ResourceNotificationService>();
-            await notifications.PublishUpdateAsync(Resource.Resource, snapshot => snapshot with
+            await notifications.PublishUpdateAsync(this, snapshot => snapshot with
             {
                 State = new ResourceStateSnapshot(state, style)
             });
@@ -444,30 +428,5 @@ public abstract class AspireBaseWorkflow
         {
             // Ignore during AppHost teardown
         }
-    }
-
-    private static string ToKebabCase(string value)
-    {
-        if (string.IsNullOrEmpty(value)) return value;
-
-        var chars = new List<char>(value.Length + 8);
-        for (var i = 0; i < value.Length; i++)
-        {
-            var c = value[i];
-            if (char.IsUpper(c))
-            {
-                if (i > 0 && chars[^1] != '-') chars.Add('-');
-                chars.Add(char.ToLowerInvariant(c));
-            }
-            else if (char.IsWhiteSpace(c) || c == '_')
-            {
-                if (chars.Count > 0 && chars[^1] != '-') chars.Add('-');
-            }
-            else
-            {
-                chars.Add(char.ToLowerInvariant(c));
-            }
-        }
-        return new string(chars.ToArray());
     }
 }
