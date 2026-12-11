@@ -57,8 +57,6 @@ public abstract class WorkflowResource : Resource, IResourceWithWaitSupport
 
     protected IDistributedApplicationBuilder Builder => _builder;
 
-    protected CapabilityCatalog Catalog => GetContext<CapabilityCatalog>();
-
     protected IServiceProvider Services => _services ?? throw new InvalidOperationException(
         "Services are not available until the DistributedApplication has been built.");
 
@@ -79,17 +77,6 @@ public abstract class WorkflowResource : Resource, IResourceWithWaitSupport
     public event Func<CancellationToken, Task>? Started;
     public event Func<CancellationToken, Task>? Stopping;
     public event Func<CancellationToken, Task>? Stopped;
-
-    protected TContext GetContext<TContext>() where TContext : notnull
-    {
-        if (_contexts.TryGetValue(typeof(TContext), out var context))
-        {
-            return (TContext)context;
-        }
-
-        throw new InvalidOperationException(
-            $"Context '{typeof(TContext).Name}' was not registered on {nameof(WorkflowEngine)}.");
-    }
 
     internal void AddDependency(WorkflowResource dependency) => _dependencies.Add(dependency);
 
@@ -146,6 +133,20 @@ public abstract class WorkflowResource : Resource, IResourceWithWaitSupport
     }
 
     public abstract void Configure();
+
+    /// <summary>
+    /// Called once after the DistributedApplication has been built and
+    /// an IServiceProvider is available. Safe place to resolve
+    /// CapabilityCatalog, IOptions<>, ILogger, etc. and finish
+    /// configuring child resources (env vars, bind mounts, …).
+    /// </summary>
+    protected virtual void ConfigureResources(IServiceProvider services) { }
+
+    // Internal hook used by the engine
+    internal void InvokeConfigureResources(IServiceProvider services)
+    {
+        ConfigureResources(services);
+    }
 
     protected virtual void RegisterCommands()
     {

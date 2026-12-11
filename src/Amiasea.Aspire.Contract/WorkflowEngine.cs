@@ -1,5 +1,6 @@
 using System.Reflection;
 using Aspire.Hosting;
+using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Amiasea.Aspire.Contract;
@@ -68,16 +69,9 @@ public sealed class WorkflowEngine
             return;
         }
 
-        // 1. Register build-time context objects into DI
-        foreach (var (type, instance) in _contexts)
-        {
-            if (type != typeof(IDistributedApplicationBuilder))
-            {
-                services.AddSingleton(type, instance);
-            }
-        }
-
-        // 2. Instantiate and register all workflows in dependency order
+        // 1. Instantiate all workflows in dependency order.
+        //    Constructors are parameterless (or only receive WorkflowInitializationScope).
+        //    No service resolution happens here.
         var visiting = new HashSet<WorkflowKey>();
         var orderedWorkflows = new List<WorkflowResource>();
 
@@ -86,7 +80,7 @@ public sealed class WorkflowEngine
             ResolveWorkflow(key, visiting, orderedWorkflows);
         }
 
-        // 3. Wire dependency edges (Aspire WaitFor + runtime startup dependencies + parent relationships)
+        // 2. Wire Aspire WaitFor edges + parent relationships
         foreach (var (key, registration) in _registrations)
         {
             var workflow = _workflowInstances[key];
@@ -105,12 +99,13 @@ public sealed class WorkflowEngine
             }
         }
 
-        // 4. Configure all workflows and register them into DI
+        // 3. Structural Configure() – no DI services allowed here
         foreach (var workflow in orderedWorkflows)
         {
             workflow.Configure();
 
             var workflowType = workflow.GetType();
+
             if (workflow.ServiceKey is null)
             {
                 services.AddSingleton(workflowType, workflow);
@@ -124,6 +119,24 @@ public sealed class WorkflowEngine
         }
 
         services.AddSingleton(this);
+
+        // 4. Call ConfigureResources as early as possible after the real
+        //    IServiceProvider exists, but still before containers are created.
+        //    BeforeStartEvent is the correct point:
+        //    - builder.Build() has completed
+        //    - ValidateOnStart has already run
+        //    - Resource annotations can still be mutated
+        //    - DCP has not yet materialised the container specs
+        _builder.Eventing.Subscribe<BeforeStartEvent>((@event, cancellationToken) =>
+        {
+            foreach (var workflow in orderedWorkflows)
+            {
+                workflow.InvokeConfigureResources(@event.Services);
+            }
+
+            return Task.CompletedTask;
+        });
+
         _initialized = true;
     }
 
