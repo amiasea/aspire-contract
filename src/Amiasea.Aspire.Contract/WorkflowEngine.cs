@@ -227,7 +227,7 @@ public sealed class WorkflowEngine
                 $"Set a unique {nameof(WorkflowOptions)}.{nameof(WorkflowOptions.Name)} during registration.");
         }
 
-        var scope = new WorkflowResource.WorkflowInitializationScope(
+        var scope = new WorkflowInitializationScope(
             Name: name,
             DisplayName: displayName,
             Builder: _builder,

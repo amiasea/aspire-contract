@@ -20,14 +20,6 @@ public abstract class WorkflowResource : Resource, IResourceWithWaitSupport
     private Task? _inFlightStartTask;
     private string _currentState = KnownResourceStates.NotStarted;
 
-    internal sealed record WorkflowInitializationScope(
-        string Name,
-        string DisplayName,
-        IDistributedApplicationBuilder Builder,
-        IReadOnlyDictionary<Type, object> Contexts,
-        object? ServiceKey,
-        WorkflowOptions Options);
-
     internal static IDisposable BeginInitializationScope(WorkflowInitializationScope scope)
     {
         var previous = CurrentScope.Value;
@@ -113,7 +105,7 @@ public abstract class WorkflowResource : Resource, IResourceWithWaitSupport
             .WithResourceTypeDisplayName(DisplayName)
             .WithInitialState(new CustomResourceSnapshot
             {
-                ResourceType = DisplayName,
+                ResourceType = nameof(WorkflowResource),
                 State = KnownResourceStates.NotStarted,
                 IsHidden = IsHidden,
                 Properties = []
@@ -378,6 +370,7 @@ public abstract class WorkflowResource : Resource, IResourceWithWaitSupport
         }
         await OnStoppedAsync(cancellationToken);
     }
+
     /// 
     /// Subclasses implement their actual startup steps here, honoring the cancellationToken.
     /// 
