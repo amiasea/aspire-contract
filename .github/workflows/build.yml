@@ -73,11 +73,11 @@ jobs:
             --region "${{ vars.AWS_REGION }}"
 
       - name: Restore
-        run: dotnet restore src/Amiasea.Aspire.Contract/Amiasea.Aspire.Contract.csproj
+        run: dotnet restore src/Amiasea.Aspire.Workflow.Contract/Amiasea.Aspire.Workflow.Contract.csproj
 
       - name: Build
         run: |
-          dotnet build src/Amiasea.Aspire.Contract/Amiasea.Aspire.Contract.csproj \
+          dotnet build src/Amiasea.Aspire.Workflow.Contract/Amiasea.Aspire.Workflow.Contract.csproj \
             --configuration Release \
             --no-restore
 
@@ -91,12 +91,12 @@ jobs:
             dotnet test "$proj" --configuration Release
           done
 
-      - name: Pack Amiasea.Aspire.Contract
+      - name: Pack Amiasea.Aspire.Workflow.Contract
         run: |
           set -euo pipefail
 
           dotnet pack \
-            src/Amiasea.Aspire.Contract/Amiasea.Aspire.Contract.csproj \
+            src/Amiasea.Aspire.Workflow.Contract/Amiasea.Aspire.Workflow.Contract.csproj \
             --configuration Release \
             --no-restore \
             --output artifacts \

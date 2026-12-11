@@ -3,7 +3,21 @@ using Aspire.Hosting.ApplicationModel;
 using Aspire.Hosting.Eventing;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Amiasea.Aspire.Contract;
+namespace Amiasea.Aspire.Workflow.Contract;
+
+public interface IWorkflowResource<out TOptions>
+    where TOptions : WorkflowOptions
+{
+    TOptions Options { get; }
+}
+
+public abstract class WorkflowResource<TOptions> : WorkflowResource
+    where TOptions : WorkflowOptions, new()
+{
+    protected WorkflowResource() : base() { }
+
+    public new TOptions Options => (TOptions)base.Options;
+}
 
 public abstract class WorkflowResource : Resource, IResourceWithWaitSupport
 {

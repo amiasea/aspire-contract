@@ -1,10 +1,10 @@
-namespace Amiasea.Aspire.Contract;
+namespace Amiasea.Aspire.Workflow.Contract;
 
 public sealed class WorkflowRegistrationBuilder
 {
-    private readonly WorkflowEngine.WorkflowRegistration _registration;
+    private readonly WorkflowRegistration _registration;
 
-    internal WorkflowRegistrationBuilder(WorkflowEngine.WorkflowRegistration registration)
+    internal WorkflowRegistrationBuilder(WorkflowRegistration registration)
     {
         _registration = registration;
     }

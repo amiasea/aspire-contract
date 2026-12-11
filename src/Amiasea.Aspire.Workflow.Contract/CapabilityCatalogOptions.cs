@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 
-namespace Amiasea.Aspire.Contract;
+namespace Amiasea.Aspire.Workflow.Contract;
 
 public sealed class CapabilityCatalogOptions
 {

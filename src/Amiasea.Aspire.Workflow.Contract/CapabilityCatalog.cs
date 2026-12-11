@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.Extensions.Options;
 
-namespace Amiasea.Aspire.Contract;
+namespace Amiasea.Aspire.Workflow.Contract;
 
 public sealed class CapabilityCatalog
 {

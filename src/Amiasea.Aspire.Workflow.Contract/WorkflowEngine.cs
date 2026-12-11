@@ -3,7 +3,7 @@ using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Amiasea.Aspire.Contract;
+namespace Amiasea.Aspire.Workflow.Contract;
 
 public sealed class WorkflowEngine
 {
@@ -15,18 +15,6 @@ public sealed class WorkflowEngine
     private bool _initialized;
 
     internal readonly record struct WorkflowKey(Type Type, object? ServiceKey);
-
-    internal sealed class WorkflowRegistration(
-        Type workflowType,
-        object? serviceKey,
-        Action<WorkflowOptions>? configureOptions)
-    {
-        public Type WorkflowType { get; } = workflowType;
-        public object? ServiceKey { get; } = serviceKey;
-        public Action<WorkflowOptions>? ConfigureOptions { get; } = configureOptions;
-        public List<WorkflowKey> Dependencies { get; } = [];
-        public List<WorkflowKey> Children { get; } = [];
-    }
 
     public WorkflowEngine(IDistributedApplicationBuilder builder)
     {
@@ -40,24 +28,49 @@ public sealed class WorkflowEngine
         return this;
     }
 
-    public WorkflowRegistrationBuilder AddWorkflow<TWorkflow>(Action<WorkflowOptions>? configure = null)
-        where TWorkflow : WorkflowResource
+    public WorkflowRegistrationBuilder AddWorkflow<TWorkflow>(Action<WorkflowOptions> configure)
+        where TWorkflow : WorkflowResource<WorkflowOptions>
+        => AddWorkflow<TWorkflow, WorkflowOptions>(configure);
+
+    public WorkflowRegistrationBuilder AddWorkflow<TWorkflow, TOptions>(Action<TOptions> configure)
+        where TWorkflow : WorkflowResource<TOptions>
+        where TOptions : WorkflowOptions, new()
     {
-        var key = new WorkflowKey(typeof(TWorkflow), null);
-        var registration = new WorkflowRegistration(typeof(TWorkflow), null, configure);
-        _registrations[key] = registration;
-        return new WorkflowRegistrationBuilder(registration);
+        ArgumentNullException.ThrowIfNull(configure);
+        return RegisterCore<TWorkflow, TOptions>(serviceKey: null, configure);
     }
 
     public WorkflowRegistrationBuilder AddKeyedWorkflow<TWorkflow>(
         object serviceKey,
-        Action<WorkflowOptions>? configure = null)
-        where TWorkflow : WorkflowResource
+        Action<WorkflowOptions> configure)
+        where TWorkflow : WorkflowResource<WorkflowOptions>
+        => AddKeyedWorkflow<TWorkflow, WorkflowOptions>(serviceKey, configure);
+
+    public WorkflowRegistrationBuilder AddKeyedWorkflow<TWorkflow, TOptions>(
+        object serviceKey,
+        Action<TOptions> configure)
+        where TWorkflow : WorkflowResource<TOptions>
+        where TOptions : WorkflowOptions, new()
     {
         ArgumentNullException.ThrowIfNull(serviceKey);
+        ArgumentNullException.ThrowIfNull(configure);
+        return RegisterCore<TWorkflow, TOptions>(serviceKey, configure);
+    }
 
+    private WorkflowRegistrationBuilder RegisterCore<TWorkflow, TOptions>(
+        object? serviceKey,
+        Action<TOptions> configure)
+        where TWorkflow : WorkflowResource<TOptions>
+        where TOptions : WorkflowOptions, new()
+    {
         var key = new WorkflowKey(typeof(TWorkflow), serviceKey);
-        var registration = new WorkflowRegistration(typeof(TWorkflow), serviceKey, configure);
+        var registration = new WorkflowRegistration(typeof(TWorkflow), serviceKey, () =>
+        {
+            var opts = new TOptions();
+            configure(opts);
+            return opts;
+        });
+
         _registrations[key] = registration;
         return new WorkflowRegistrationBuilder(registration);
     }
@@ -218,8 +231,7 @@ public sealed class WorkflowEngine
             }
         }
 
-        var options = new WorkflowOptions();
-        registration.ConfigureOptions?.Invoke(options);
+        var options = registration.CreateOptions();
 
         var defaultName = key.Type.Name.ToKebabCase();
         if (key.ServiceKey is not null)

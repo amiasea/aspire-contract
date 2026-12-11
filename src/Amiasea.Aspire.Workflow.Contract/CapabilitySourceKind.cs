@@ -1,4 +1,4 @@
-namespace Amiasea.Aspire.Contract;
+namespace Amiasea.Aspire.Workflow.Contract;
 
 public enum CapabilitySourceKind
 {

@@ -1,6 +1,6 @@
 using Aspire.Hosting;
 
-namespace Amiasea.Aspire.Contract;
+namespace Amiasea.Aspire.Workflow.Contract;
 
 internal sealed record WorkflowInitializationScope(
     string Name,
