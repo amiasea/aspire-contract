@@ -189,6 +189,94 @@ public abstract class WorkflowResource : Resource, IResourceWithWaitSupport
             });
     }
 
+    protected void RegisterStartCommand<TOutput>(
+        string displayName,
+        Func<CancellationToken, Task<TOutput>> handler,
+        string? successMessage = null,
+        CommandOptions? commandOptions = null)
+    {
+        RegisterStartCommand(
+            displayName: displayName,
+            customHandler: async context =>
+            {
+                var output = await handler(context.CancellationToken);
+
+                return CommandResults.Success(
+                    message: successMessage ?? $"{DisplayName} is ready.",
+                    result: System.Text.Json.JsonSerializer.Serialize(output),
+                    resultFormat: CommandResultFormat.Json);
+            },
+            commandOptions: commandOptions);
+    }
+
+    protected void RegisterStartCommand<TInput, TOutput>(
+        string displayName,
+        Func<TInput, CancellationToken, Task<TOutput>> handler,
+        Func<TInput>? defaultInput = null,
+        string? successMessage = null,
+        CommandOptions? commandOptions = null)
+        where TInput : notnull, new()
+    {
+        var defaults = defaultInput is not null ? defaultInput() : new TInput();
+        var inputs = WorkflowCommandMapper.BuildInteractionInputs(defaults);
+
+        var options = commandOptions ?? new CommandOptions
+        {
+            UpdateState = context => CanStart(context.ResourceSnapshot.State?.Text)
+                ? ResourceCommandState.Enabled
+                : ResourceCommandState.Hidden
+        };
+
+        options.Arguments = inputs;
+
+        RegisterStartCommand(
+            displayName: displayName,
+            customHandler: async context =>
+            {
+                var input = WorkflowCommandMapper.BindInput<TInput>(context.Arguments);
+                var output = await handler(input, context.CancellationToken);
+
+                return CommandResults.Success(
+                    message: successMessage ?? $"{DisplayName} is ready.",
+                    result: System.Text.Json.JsonSerializer.Serialize(output),
+                    resultFormat: CommandResultFormat.Json);
+            },
+            commandOptions: options);
+    }
+
+    protected void RegisterStartCommand<TInput>(
+        string displayName,
+        Func<TInput, CancellationToken, Task> handler,
+        Func<TInput>? defaultInput = null,
+        string? successMessage = null,
+        CommandOptions? commandOptions = null)
+        where TInput : notnull, new()
+    {
+        var defaults = defaultInput is not null ? defaultInput() : new TInput();
+        var inputs = WorkflowCommandMapper.BuildInteractionInputs(defaults);
+
+        var options = commandOptions ?? new CommandOptions
+        {
+            UpdateState = context => CanStart(context.ResourceSnapshot.State?.Text)
+                ? ResourceCommandState.Enabled
+                : ResourceCommandState.Hidden
+        };
+
+        options.Arguments = inputs;
+
+        RegisterStartCommand(
+            displayName: displayName,
+            customHandler: async context =>
+            {
+                var input = WorkflowCommandMapper.BindInput<TInput>(context.Arguments);
+                await handler(input, context.CancellationToken);
+
+                return CommandResults.Success(
+                    message: successMessage ?? $"{DisplayName} is ready.");
+            },
+            commandOptions: options);
+    }
+
     protected void RegisterStopCommand(
         string displayName = "Stop",
         Func<ExecuteCommandContext, Task<ExecuteCommandResult>>? customHandler = null,
@@ -208,6 +296,94 @@ public abstract class WorkflowResource : Resource, IResourceWithWaitSupport
                     ? ResourceCommandState.Enabled
                     : ResourceCommandState.Hidden
             });
+    }
+
+    protected void RegisterStopCommand<TOutput>(
+        string displayName,
+        Func<CancellationToken, Task<TOutput>> handler,
+        string? successMessage = null,
+        CommandOptions? commandOptions = null)
+    {
+        RegisterStopCommand(
+            displayName: displayName,
+            customHandler: async context =>
+            {
+                var output = await handler(context.CancellationToken);
+
+                return CommandResults.Success(
+                    message: successMessage ?? $"{DisplayName} stopped.",
+                    result: System.Text.Json.JsonSerializer.Serialize(output),
+                    resultFormat: CommandResultFormat.Json);
+            },
+            commandOptions: commandOptions);
+    }
+
+    protected void RegisterStopCommand<TInput>(
+        string displayName,
+        Func<TInput, CancellationToken, Task> handler,
+        Func<TInput>? defaultInput = null,
+        string? successMessage = null,
+        CommandOptions? commandOptions = null)
+        where TInput : notnull, new()
+    {
+        var defaults = defaultInput is not null ? defaultInput() : new TInput();
+        var inputs = WorkflowCommandMapper.BuildInteractionInputs(defaults);
+
+        var options = commandOptions ?? new CommandOptions
+        {
+            UpdateState = context => CanStop(context.ResourceSnapshot.State?.Text)
+                ? ResourceCommandState.Enabled
+                : ResourceCommandState.Hidden
+        };
+
+        options.Arguments = inputs;
+
+        RegisterStopCommand(
+            displayName: displayName,
+            customHandler: async context =>
+            {
+                var input = WorkflowCommandMapper.BindInput<TInput>(context.Arguments);
+                await handler(input, context.CancellationToken);
+
+                return CommandResults.Success(
+                    message: successMessage ?? $"{DisplayName} stopped.");
+            },
+            commandOptions: options);
+    }
+
+    protected void RegisterStopCommand<TInput, TOutput>(
+        string displayName,
+        Func<TInput, CancellationToken, Task<TOutput>> handler,
+        Func<TInput>? defaultInput = null,
+        string? successMessage = null,
+        CommandOptions? commandOptions = null)
+        where TInput : notnull, new()
+    {
+        var defaults = defaultInput is not null ? defaultInput() : new TInput();
+        var inputs = WorkflowCommandMapper.BuildInteractionInputs(defaults);
+
+        var options = commandOptions ?? new CommandOptions
+        {
+            UpdateState = context => CanStop(context.ResourceSnapshot.State?.Text)
+                ? ResourceCommandState.Enabled
+                : ResourceCommandState.Hidden
+        };
+
+        options.Arguments = inputs;
+
+        RegisterStopCommand(
+            displayName: displayName,
+            customHandler: async context =>
+            {
+                var input = WorkflowCommandMapper.BindInput<TInput>(context.Arguments);
+                var output = await handler(input, context.CancellationToken);
+
+                return CommandResults.Success(
+                    message: successMessage ?? $"{DisplayName} stopped.",
+                    result: System.Text.Json.JsonSerializer.Serialize(output),
+                    resultFormat: CommandResultFormat.Json);
+            },
+            commandOptions: options);
     }
 
     protected static bool CanStart(string? state) =>
